@@ -2,3 +2,14 @@
     - id: remote-config
       name: '@deepseek-ai/dsh-remote-config'
       disabled: false
+    # Official experimental Computer Use provider (cua-driver-native) for Linux.
+    - id: linux-computer-use
+      name: '@deepseek-ai/dsh-computer-use'
+      isolate:
+        computerUse: computer-use-next
+      disabled: !!js process.platform !== 'linux'
+    - id: linux-computer-use-cua-driver-native
+      name: '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native'
+      isolate:
+        computerUse: computer-use-next
+      disabled: !!js process.platform !== 'linux'

@@ -1,0 +1,84 @@
+name: Build Kylin Linux AppImage
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - kylin-linux
+
+permissions:
+  contents: read
+
+env:
+  DSH_TELEMETRY_DISABLED: '1'
+  DSH_PACKAGING_CONFIG_DIR: ${{ github.workspace }}/.ci-packaging
+  DSH_PACKAGING_PRESET: test
+  DSH_DESKTOP_UPDATE_CHANNEL: nightly
+  DSH_DESKTOP_TARGET_PLATFORM: linux
+  DSH_DESKTOP_TARGET_ARCH: x64
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show runner baseline
+        run: |
+          uname -a
+          ldd --version | head -1
+          free -h
+
+      - uses: pnpm/action-setup@v5.0.0
+        with:
+          dest: ${{ runner.temp }}/pnpm-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '^24.22.3'
+
+      - name: Install Linux packaging prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential python3 pkg-config libfuse2 libgtk-3-0 libnss3 libgbm1 libasound2
+
+      - name: Create test packaging preset (placeholder update endpoints)
+        run: |
+          mkdir -p "$DSH_PACKAGING_CONFIG_DIR/presets"
+          cat > "$DSH_PACKAGING_CONFIG_DIR/presets/test.env" <<'ENV'
+          DSH_DESKTOP_APP_ID=com.deepseek.dsh
+          DSH_DESKTOP_AUTO_UPDATE_ENV=test
+          DSH_DESKTOP_MANDATORY_UPDATE_TEST_ORIGIN=https://update.test.invalid
+          DSH_DESKTOP_MANDATORY_UPDATE_CONFIG='{"allowedAuthOrigins":["https://auth.test.invalid"]}'
+          DOWNLOAD_TEST_ORIGIN=https://download.test.invalid
+          DOWNLOAD_TEST_RELEASE_ID=0123456789abcdef0123456789abcdef
+          ENV
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Kylin Linux x64 AppImage
+        run: pnpm run package:desktop:linux:x64
+
+      - name: Record checksums
+        run: |
+          cd apps/desktop/.desktop-build/targets/linux-x64/artifacts
+          sha256sum ./*.AppImage linux-x64-release.json > SHA256SUMS.txt
+          ls -lh ./*.AppImage linux-x64-release.json nightly-linux.yml
+          cat linux-x64-release.json
+          cat SHA256SUMS.txt
+
+      - name: Upload AppImage and release metadata
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: dsh-kylin-linux-x64-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            apps/desktop/.desktop-build/targets/linux-x64/artifacts/*.AppImage
+            apps/desktop/.desktop-build/targets/linux-x64/artifacts/linux-x64-release.json
+            apps/desktop/.desktop-build/targets/linux-x64/artifacts/nightly-linux.yml
+            apps/desktop/.desktop-build/targets/linux-x64/artifacts/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14

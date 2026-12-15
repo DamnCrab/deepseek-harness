@@ -147,6 +147,7 @@ export class DesktopCommandManager {
       } else {
         const env = Object.fromEntries(Object.entries(process.env)
           .filter(([name]) => !/KEY|SECRET|TOKEN|PASSWORD|^NODE_OPTIONS$|^NODE_PATH$/iu.test(name)))
+        if (process.platform === 'linux') env.DSH_DESKTOP_APPIMAGE = process.env.APPIMAGE ?? process.execPath
         stdout = (await promisify(execFile)(node, [entry, operation, ...expected === undefined ? [] : [expected]],
           { timeout: 30000, maxBuffer: 65536, windowsHide: true, env })).stdout
       }

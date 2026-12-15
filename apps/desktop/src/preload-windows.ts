@@ -6,7 +6,7 @@ import { installWindowsMenu } from './preload-menu.ts'
 
 /** Install the Windows-only titlebar marker and observe application language and palette changes. */
 export function syncWindowsAppearance(): void {
-  if (process.platform !== 'win32') return
+  if (process.platform !== 'win32' && process.platform !== 'linux') return
   const mark = (): void => {
     const root = document.documentElement
     root.dataset.windowsTitlebar = ''

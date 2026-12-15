@@ -32,7 +32,9 @@
     "@deepseek-ai/dsh-workspace": "workspace:*",
     "@deepseek-ai/dsh-plugin-manager": "workspace:*",
     "@deepseek-ai/dsh-shared-texture": "workspace:*",
-    "@deepseek-ai/dsh-remote-config": "workspace:*"
+    "@deepseek-ai/dsh-remote-config": "workspace:*",
+    "@deepseek-ai/dsh-computer-use": "workspace:*",
+    "@deepseek-ai/dsh-experimental-computer-use-cua-driver-native": "workspace:*"
   },
   "devDependencies": {
     "ws": "^8.21.3",

@@ -7,7 +7,9 @@ import { DesktopUpdateSettings, type DesktopUpdateConfigVersion } from './update
 import { isDesktopUpdateChannel } from './settings-file.ts'
 import type { ProductEventMap, ProductEvent } from '@deepseek-ai/dsh-client-product-analytics/types'
 import { WINDOWS_TITLEBAR_HEIGHT } from './windows-layout.ts'
+import { mkdirSync, rmSync } from 'node:fs'
 import { access, readFile, writeFile } from 'node:fs/promises'
+import { spawn, spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -72,6 +74,7 @@ import { DesktopUpdateOverlays } from './update-overlay.ts'
 import { DesktopQuitConfirmation } from './quit-confirmation.ts'
 import { DesktopTray } from './tray.ts'
 import { DesktopBackgroundNotice } from './background-notice.ts'
+import { DesktopProfileRecovery } from './profile-recovery.ts'
 
 let focusPrimaryWindow = (): void => {}
 let stopForRecovery = async (): Promise<void> => { await stopOperationReports() }
@@ -98,10 +101,84 @@ app.setAppLogsPath()
 function currentDesktopLocale(): ReturnType<typeof resolveDesktopLocale> {
   return resolveDesktopLocale(windowsLanguage ?? app.getLocale())
 }
+
+const SAFE_MODE_ARGUMENT = '--safe-mode'
+
+function recoveryCopy() {
+  if (currentDesktopLocale().id === 'zh-CN') {
+    return {
+      enterSafeModeMenu: '以安全模式重启…',
+      exitSafeModeMenu: '退出安全模式并重启',
+      rollbackMenu: '回滚上次正常配置并重启…',
+      safeModeNoticeTitle: '安全模式',
+      safeModeNoticeMessage: '正在安全模式下运行',
+      safeModeNoticeDetail: '当前使用隔离的临时 DSH 数据环境：不加载原有第三方插件、配置、会话或凭据，正常数据未被修改。可从应用菜单退出安全模式并重启。',
+      safeModeContinue: '继续使用安全模式',
+      exitSafeModeConfirm: '退出安全模式并重启',
+      enterSafeModeTitle: '以安全模式重启？',
+      enterSafeModeDetail: '将使用隔离的临时 DSH 数据环境启动：不加载现有第三方插件、配置、会话或凭据，正常数据不会被修改。当前正在运行的任务将结束。',
+      enterSafeModeConfirm: '以安全模式重启',
+      exitSafeModeTitle: '退出安全模式并重启？',
+      exitSafeModeDetail: '将返回正常的 DSH 数据和配置；安全模式的临时数据将在下次进入安全模式时清除。',
+      rollbackTitle: '回滚上次正常配置？',
+      rollbackDetail: (time: string) => `将把当前 Desktop profile 的 package.json 与 cordis.patch.yml 恢复为 ${time} 的正常启动快照。当前配置会先自动备份，随后应用会重启。`,
+      rollbackConfirm: '回滚并重启',
+      noSnapshotTitle: '没有可回滚的配置',
+      noSnapshotMessage: '尚无成功启动的配置快照。应用成功启动后会自动生成。',
+      recoveryFailedTitle: '回滚失败',
+      cancel: '取消',
+      ok: '确定',
+    }
+  }
+  return {
+    enterSafeModeMenu: 'Restart in Safe Mode…',
+    exitSafeModeMenu: 'Exit Safe Mode and Restart',
+    rollbackMenu: 'Roll Back Last Healthy Profile and Restart…',
+    safeModeNoticeTitle: 'Safe Mode',
+    safeModeNoticeMessage: 'Running in Safe Mode',
+    safeModeNoticeDetail: 'This session uses an isolated temporary DSH data environment: existing third-party plugins, settings, sessions and credentials are not loaded, and normal data is unchanged. Use the application menu to exit Safe Mode and restart.',
+    safeModeContinue: 'Continue in Safe Mode',
+    exitSafeModeConfirm: 'Exit Safe Mode and Restart',
+    enterSafeModeTitle: 'Restart in Safe Mode?',
+    enterSafeModeDetail: 'The application will start with an isolated temporary DSH data environment: existing third-party plugins, settings, sessions and credentials are not loaded, and normal data is unchanged. Running tasks will end.',
+    enterSafeModeConfirm: 'Restart in Safe Mode',
+    exitSafeModeTitle: 'Exit Safe Mode and restart?',
+    exitSafeModeDetail: 'This returns to the normal DSH data and configuration. Temporary safe-mode data will be cleared on the next Safe Mode entry.',
+    rollbackTitle: 'Roll back the last healthy profile?',
+    rollbackDetail: (time: string) => `This restores the Desktop profile package.json and cordis.patch.yml from the healthy-start snapshot at ${time}. The current configuration is backed up first, then the application restarts.`,
+    rollbackConfirm: 'Roll Back and Restart',
+    noSnapshotTitle: 'No profile snapshot to restore',
+    noSnapshotMessage: 'No successful-start snapshot exists yet. One is recorded automatically after the application starts successfully.',
+    recoveryFailedTitle: 'Rollback failed',
+    cancel: 'Cancel',
+    ok: 'OK',
+  }
+}
+
 /** Quit without the task confirmation; the caller has already decided the application must stop. */
 function quitWithoutConfirmation(): void {
   skipQuitConfirmation = true
   app.quit()
+}
+/**
+ * Relaunch through the AppImage path rather than Electron's ephemeral mount point.
+ * app.relaunch() can race the teardown of the FUSE mount, so a detached helper waits
+ * for this process to exit before executing the real AppImage again.
+ */
+function relaunchDesktop(args: string[] = process.argv.slice(1)): void {
+  const appImage = process.env.APPIMAGE
+  if (appImage === undefined || appImage === '') { app.relaunch({ args }); return }
+  try {
+    const helper = spawn('/bin/sh', ['-c',
+      'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; shift; exec "$@"',
+      'dsh-desktop-relaunch', String(process.pid), appImage, ...args], {
+      detached: true, stdio: 'ignore', env: process.env,
+    })
+    helper.unref()
+  } catch (error) {
+    console.error('desktop relaunch helper failed; falling back to app.relaunch', error)
+    app.relaunch({ args })
+  }
 }
 const recovery = new DesktopFatalRecovery({
   messages: () => currentDesktopLocale().messages,
@@ -113,7 +190,7 @@ const recovery = new DesktopFatalRecovery({
     console.info('Desktop profile recovery completed:', { profilePatchBackup: backupPath ?? null, homePatch: 'unchanged' })
   },
   exit: () => { quitWithoutConfirmation() },
-  restart: () => { app.relaunch(); quitWithoutConfirmation() },
+  restart: () => { relaunchDesktop(); quitWithoutConfirmation() },
   writeReport: (error, source) => persistCrashReport(error, source),
   revealReport: async (path) => { await access(path); shell.showItemInFolder(path) },
 })
@@ -272,7 +349,7 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
     minWidth: 520,
     minHeight: 600,
     show,
-    ...(process.platform === 'win32' && primary ? {
+    ...((process.platform === 'win32' || process.platform === 'linux') && primary ? {
       backgroundColor: chromeFallbackFill(),
       titleBarStyle: 'hidden' as const,
       titleBarOverlay: { height: WINDOWS_TITLEBAR_HEIGHT, color: chromeFallbackFill(),
@@ -306,7 +383,7 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
     if (['http:', 'https:'].includes(new URL(url).protocol)) void shell.openExternal(url)
     return { action: 'deny' }
   })
-  if (process.platform === 'darwin' || process.platform === 'win32') {
+  if (process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux') {
     // Fullscreen hides native window controls; overlays drop their caption clearance.
     const sendFullscreen = (): void => {
       if (!window.isDestroyed()) window.webContents.send(DESKTOP_IPC.windowFullscreen, window.isFullScreen())
@@ -317,7 +394,7 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
     // current state so a fullscreen reload does not fall back to windowed CSS.
     window.webContents.on('did-finish-load', sendFullscreen)
   }
-  if (process.platform === 'win32' && primary) {
+  if ((process.platform === 'win32' || process.platform === 'linux') && primary) {
     const updateBackground = (): void => {
       if (!window.isDestroyed()) window.setBackgroundColor(chromeFallbackFill())
     }
@@ -367,7 +444,7 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
       const messages = currentDesktopLocale().messages
       Menu.buildFromTemplate(items.map(item => ({
         ...item,
-        ...(process.platform === 'win32' && item.role !== undefined && item.role in messages
+        ...((process.platform === 'win32' || process.platform === 'linux') && item.role !== undefined && item.role in messages
           ? { label: messages[item.role as keyof typeof messages] } : {}),
         accelerator: '',
       }))).popup({ window })
@@ -391,13 +468,21 @@ async function main(): Promise<void> {
   const journalDirectory = process.env.DSH_DESKTOP_UPDATE_JOURNAL_DIR
   const updateJournal = journalDirectory === undefined ? undefined : new DesktopUpdateJournal(journalDirectory, app.getVersion())
   const resources = runtimeResources()
-  const paths = resolveDesktopPaths()
+  const safeModeRequested = process.argv.includes(SAFE_MODE_ARGUMENT)
+  let safeModeHome: string | undefined
+  if (safeModeRequested) {
+    safeModeHome = join(app.getPath('userData'), 'safe-mode', 'home')
+    rmSync(safeModeHome, { recursive: true, force: true })
+    mkdirSync(safeModeHome, { recursive: true, mode: 0o700 })
+  }
+  const paths = resolveDesktopPaths(safeModeHome)
   const development = !app.isPackaged
   const primaryRuntime = development
     ? developmentPrimaryRuntime()
     : join(process.resourcesPath, 'runtime', 'primary-runtime')
   const activeProject = paths.profile
   const manager = new DesktopProjectManager(paths, resources)
+  const profileRecovery = new DesktopProfileRecovery(join(app.getPath('userData'), 'profile-recovery'), activeProject)
   // Dock and Finder launches inherit only launchd's environment; every Host shares one login-shell read.
   const loginShellRead = new AbortController()
   // The probe runs in its own process group, which outlives Desktop unless the read is aborted.
@@ -409,7 +494,10 @@ async function main(): Promise<void> {
     return result.environment
   })
   let hostEnvironment: NodeJS.ProcessEnv = process.env
-  const prepareHostEnvironment = async (): Promise<void> => { hostEnvironment = await loginShell }
+  const prepareHostEnvironment = async (): Promise<void> => {
+    hostEnvironment = await loginShell
+    if (safeModeHome !== undefined) hostEnvironment = { ...hostEnvironment, DSH_HOME: safeModeHome }
+  }
   let quitting = false
   let startup: Promise<void> | undefined
   let workspaceRecovery: Promise<void> | undefined
@@ -642,7 +730,13 @@ async function main(): Promise<void> {
     }
   }, (state) => {
     if (state.phase === 'error') reportFatal(state.failure, 'host')
-    else if (!shuttingDown) backendReady = state.phase === 'ready'
+    else if (!shuttingDown) {
+      backendReady = state.phase === 'ready'
+      if (backendReady && !safeModeRequested) {
+        try { profileRecovery.recordHealthy() }
+        catch (error) { console.warn('desktop profile recovery: healthy snapshot failed', error) }
+      }
+    }
   })
 
   const updateErrors = new WeakMap<DesktopUpdateState, Promise<void>>()
@@ -707,6 +801,60 @@ async function main(): Promise<void> {
     const reports = stopOperationReports()
     try { await backend.close() }
     finally { await Promise.all([operationJournal?.drain(500), reports]) }
+  }
+
+  const leaveSafeMode = (): void => {
+    relaunchDesktop(process.argv.slice(1).filter(argument => argument !== SAFE_MODE_ARGUMENT))
+    quitWithoutConfirmation()
+  }
+  const enterSafeMode = async (): Promise<void> => {
+    const copy = recoveryCopy()
+    const { response } = await dialog.showMessageBox({
+      type: 'question', title: copy.enterSafeModeTitle, message: copy.enterSafeModeTitle,
+      detail: copy.enterSafeModeDetail, buttons: [copy.enterSafeModeConfirm, copy.cancel],
+      defaultId: 1, cancelId: 1, noLink: true,
+    })
+    if (response !== 0 || quitting) return
+    relaunchDesktop([...process.argv.slice(1), SAFE_MODE_ARGUMENT])
+    quitWithoutConfirmation()
+  }
+  const exitSafeMode = async (): Promise<void> => {
+    const copy = recoveryCopy()
+    const { response } = await dialog.showMessageBox({
+      type: 'question', title: copy.exitSafeModeTitle, message: copy.exitSafeModeTitle,
+      detail: copy.exitSafeModeDetail, buttons: [copy.exitSafeModeConfirm, copy.cancel],
+      defaultId: 1, cancelId: 1, noLink: true,
+    })
+    if (response !== 0 || quitting) return
+    leaveSafeMode()
+  }
+  const rollbackLastHealthy = async (): Promise<void> => {
+    const copy = recoveryCopy()
+    const latest = profileRecovery.latest()
+    if (latest === undefined) {
+      await dialog.showMessageBox({ type: 'info', title: copy.noSnapshotTitle, message: copy.noSnapshotTitle,
+        detail: copy.noSnapshotMessage, buttons: [copy.ok] }).catch((error: unknown) => { console.error(error) })
+      return
+    }
+    const when = new Date(latest.createdAt).toLocaleString()
+    const { response } = await dialog.showMessageBox({
+      type: 'question', title: copy.rollbackTitle, message: copy.rollbackTitle,
+      detail: copy.rollbackDetail(when), buttons: [copy.rollbackConfirm, copy.cancel],
+      defaultId: 1, cancelId: 1, noLink: true,
+    })
+    if (response !== 0 || quitting) return
+    try {
+      await stopForRecovery()
+      const restored = profileRecovery.restoreLatest()
+      console.info('desktop profile recovery: restored healthy snapshot', restored.id)
+      relaunchDesktop(process.argv.slice(1).filter(argument => argument !== SAFE_MODE_ARGUMENT))
+      quitWithoutConfirmation()
+    } catch (error) {
+      console.error('desktop profile recovery: rollback failed', error)
+      await dialog.showMessageBox({ type: 'error', title: copy.recoveryFailedTitle, message: copy.recoveryFailedTitle,
+        detail: error instanceof Error ? error.message : String(error), buttons: [copy.ok] })
+        .catch((failure: unknown) => { console.error(failure) })
+    }
   }
 
   const reconcileBackend = (): Promise<void> => {
@@ -1289,7 +1437,7 @@ async function main(): Promise<void> {
   const applicationItems = (): MenuItemConstructorOptions[] => [
     // Windows has no system About panel; Electron's fallback is a plain
     // message box, so the shell shows its own dimmed dialog instead.
-    process.platform === 'win32'
+    (process.platform === 'win32' || process.platform === 'linux')
       ? { label: currentDesktopLocale().messages.aboutMenu,
         click: () => { void showAbout().catch((error: unknown) => { console.error(error) }) } }
       : { label: currentDesktopLocale().messages.aboutMenu, role: 'about' },
@@ -1298,14 +1446,25 @@ async function main(): Promise<void> {
       enteredWorkspace && !isMandatory(), () => { focusPrimaryWindow() }),
     { type: 'separator' },
     { label: currentDesktopLocale().messages.checkUpdatesMenu, click: () => { void openUpdatePrompt(true) } },
-    ...process.platform === 'darwin' || process.platform === 'win32'
+    ...process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux'
       ? [{ label: currentDesktopLocale().messages.cliCommandMenu, click: () => { void commandManager.show() } }] : [],
+    ...process.platform === 'linux'
+      ? (() => {
+        const copy = recoveryCopy()
+        return safeModeRequested
+          ? [{ label: copy.exitSafeModeMenu, click: () => { void exitSafeMode() } }]
+          : [
+              { label: copy.enterSafeModeMenu, click: () => { void enterSafeMode() } },
+              { label: copy.rollbackMenu, click: () => { void rollbackLastHealthy() } },
+            ]
+      })()
+      : [],
     { type: 'separator' },
     ...development ? [
       { label: currentDesktopLocale().messages.reloadPageMenu, role: 'reload' as const },
       { label: currentDesktopLocale().messages.restartAppHostMenu, click: () => {
         if (quitting) return
-        app.relaunch()
+        relaunchDesktop()
         quitWithoutConfirmation()
       } },
     ] : [],
@@ -1313,7 +1472,7 @@ async function main(): Promise<void> {
     { type: 'separator' },
     ...hideCommands,
     { role: 'quit', ...(darwin ? { label: currentDesktopLocale().messages.quitApplication }
-      : process.platform === 'win32' ? { label: currentDesktopLocale().messages.exitApplication } : {}) },
+      : process.platform !== 'darwin' ? { label: currentDesktopLocale().messages.exitApplication } : {}) },
   ]
   const devToolsF12Shortcut: MenuItemConstructorOptions = { role: 'toggleDevTools', visible: false, accelerator: 'F12' }
   const windowsDevToolsShortcuts: MenuItemConstructorOptions[] = [
@@ -1321,7 +1480,7 @@ async function main(): Promise<void> {
     devToolsF12Shortcut,
   ]
   const refreshApplicationMenu = (): void => {
-    Menu.setApplicationMenu(Menu.buildFromTemplate(process.platform === 'win32'
+    Menu.setApplicationMenu(Menu.buildFromTemplate(process.platform === 'win32' || process.platform === 'linux'
       ? windowsDevToolsShortcuts : [{
         label: darwin ? app.name : currentDesktopLocale().messages.application,
         submenu: [...applicationItems(), devToolsF12Shortcut],
@@ -1329,15 +1488,17 @@ async function main(): Promise<void> {
     tray?.relabel()
   }
   refreshApplicationMenu()
-  const trayIconPath = development ? join(app.getAppPath(), 'resources', 'tray-windows.ico') : join(process.resourcesPath, 'tray.ico')
-  if (process.platform === 'win32') {
-    // The tray is the way back to a hidden window; without it, relaunching the application still focuses it.
+  const trayIconPath = process.platform === 'linux'
+    ? (development ? join(app.getAppPath(), 'resources', 'icon.png') : join(process.resourcesPath, 'icon.png'))
+    : development ? join(app.getAppPath(), 'resources', 'tray-windows.ico') : join(process.resourcesPath, 'tray.ico')
+  if ((process.platform === 'win32' || process.platform === 'linux') && process.env.DSH_DESKTOP_DISABLE_TRAY !== '1') {
+    // The tray is the way back to a hidden window; without it, closing quits instead of hiding.
     try {
       tray = new DesktopTray({ iconPath: trayIconPath, locale: currentDesktopLocale,
         open: () => { focusPrimaryWindow() }, quit: () => { app.quit() } })
     } catch (error) { console.warn('desktop tray: unavailable', error) }
   }
-  const backgroundNotice = process.platform === 'win32'
+  const backgroundNotice = process.platform === 'win32' || process.platform === 'linux'
     ? new DesktopBackgroundNotice({ markerPath: join(app.getPath('userData'), 'background-close-confirmed'),
       locale: () => locale, show: ordinaryMessageBox, focus: () => { updateDialog.focus() } })
     : undefined
@@ -1354,7 +1515,7 @@ async function main(): Promise<void> {
     ...(process.platform === 'win32' ? { icon: nativeImage.createFromPath(trayIconPath) } : {}),
   })
 
-  if (process.platform === 'win32') {
+  if (process.platform === 'win32' || process.platform === 'linux') {
     ipcMain.handle(DESKTOP_IPC.windowsMenu, (event, name: unknown, x: unknown, y: unknown) => {
       assertDesktopSender(event, ['app'])
       if (mainWindow === undefined || event.sender !== mainWindow.webContents
@@ -1419,6 +1580,12 @@ async function main(): Promise<void> {
       if (quitting || shellInstallerOwnsQuit || sessionEnding) return
       event.preventDefault()
       if (updateDialog.isOpen) { updateDialog.focus(); return }
+      if ((process.platform === 'win32' || process.platform === 'linux') && tray === undefined) {
+        // Without a tray a hidden window has no visible way back; close through the
+        // normal quit flow instead of trapping the process behind an unreachable window.
+        app.quit()
+        return
+      }
       const hide = (): void => {
         if (!quitting && !shellInstallerOwnsQuit && !sessionEnding && !window.isDestroyed()) hideMainWindow(window)
       }
@@ -1471,7 +1638,7 @@ async function main(): Promise<void> {
     const window = mainWindow ?? createMainWindow()
     await navigateMain(applicationUrl)
     if (isQuitting() || recovery.active || window.isDestroyed()) return
-    if (process.platform === 'win32') window.setBackgroundColor(chromeFallbackFill())
+    if (process.platform === 'win32' || process.platform === 'linux') window.setBackgroundColor(chromeFallbackFill())
     if (activate) window.show()
     else window.showInactive()
     const wasInWorkspace = enteredWorkspace
@@ -1698,6 +1865,16 @@ async function main(): Promise<void> {
   await reconcileBackend().catch(() => undefined)
   // Window lifecycle callbacks run while backend startup is pending.
   if (isQuitting()) return
+  if (safeModeRequested) {
+    const copy = recoveryCopy()
+    void dialog.showMessageBox({
+      type: 'info', title: copy.safeModeNoticeTitle, message: copy.safeModeNoticeMessage,
+      detail: copy.safeModeNoticeDetail, buttons: [copy.safeModeContinue, copy.exitSafeModeConfirm],
+      defaultId: 0, cancelId: 0, noLink: true,
+    }).then(({ response }) => {
+      if (response === 1 && !isQuitting()) leaveSafeMode()
+    }).catch((error: unknown) => { console.error(error) })
+  }
   const window = currentMainWindow()
   if (window !== undefined && development && process.env.DSH_DESKTOP_OPEN_DEVTOOLS !== '0') {
     window.webContents.openDevTools({ mode: 'detach' })
@@ -1705,19 +1882,31 @@ async function main(): Promise<void> {
   publishUpdate(updateState)
 }
 
-const ownsDesktopInstance = claimDesktopSingleInstance(app, () => { focusPrimaryWindow() })
+if (process.env.DSH_DESKTOP_CLI === '1') {
+  // Linux AppImage CLI shim: run the bundled Desktop-host CLI in a child Electron Node process.
+  // The AppImage mount exists only for this invocation; the child inherits the same mounted runtime.
+  const cliEntry = join(process.resourcesPath, 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js')
+  const result = spawnSync(process.execPath, [cliEntry, ...process.argv.slice(app.isPackaged ? 1 : 2)], {
+    stdio: 'inherit',
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+  })
+  if (result.error !== undefined) console.error(result.error)
+  app.exit(result.status ?? 1)
+} else {
+  const ownsDesktopInstance = claimDesktopSingleInstance(app, () => { focusPrimaryWindow() })
 
-if (ownsDesktopInstance) void app.whenReady().then(main).catch(async (error: unknown) => {
-  const message = error instanceof Error ? error.message : String(error)
-  console.error(error)
-  const diagnosticFile = process.env.DSH_DESKTOP_DIAGNOSTIC_FILE
-  if (diagnosticFile !== undefined) {
-    await writeFile(diagnosticFile, `${error instanceof Error ? error.stack ?? message : message}\n`).catch(() => undefined)
-  }
-  reportFatal(error, 'main')
-}).catch(async (error: unknown) => {
-  console.error(error)
-  shuttingDown = true
-  await stopOperationReports()
-  app.exit(1)
-})
+  if (ownsDesktopInstance) void app.whenReady().then(main).catch(async (error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error)
+    console.error(error)
+    const diagnosticFile = process.env.DSH_DESKTOP_DIAGNOSTIC_FILE
+    if (diagnosticFile !== undefined) {
+      await writeFile(diagnosticFile, `${error instanceof Error ? error.stack ?? message : message}\n`).catch(() => undefined)
+    }
+    reportFatal(error, 'main')
+  }).catch(async (error: unknown) => {
+    console.error(error)
+    shuttingDown = true
+    await stopOperationReports()
+    app.exit(1)
+  })
+}

@@ -23,7 +23,7 @@ export function markDocumentPlatform(): void {
  */
 export function syncWindowFullscreen(): void {
   // The main process sends this IPC only on macOS and Windows; other platforms need no listener.
-  if (process.platform !== 'darwin' && process.platform !== 'win32') return
+  if (process.platform !== 'darwin' && process.platform !== 'win32' && process.platform !== 'linux') return
   ipcRenderer.on(DESKTOP_IPC.windowFullscreen, (_event, fullscreen: boolean) => {
     const root = document.documentElement as HTMLElement | null
     if (root === null) return
