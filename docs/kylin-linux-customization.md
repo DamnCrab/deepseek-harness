@@ -33,3 +33,5 @@ packaging preset (no live update endpoints) and uploads the AppImage,
 `linux-x64-release.json`, `nightly-linux.yml` and `SHA256SUMS.txt` as an
 artifact. Trigger it by pushing the `kylin-linux` branch or by manual
 `workflow_dispatch`.
+
+The native `@trycua/cua-driver` platform package is unpacked beside `app.asar`; `apps/desktop-host/src/cua-driver-resolution.ts` installs a Node resolution hook that redirects only that platform package to `app.asar.unpacked`. Without this hook `dlopen` fails with ENOTDIR on a path inside the archive.

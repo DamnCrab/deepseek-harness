@@ -17,6 +17,7 @@ import { installDesktopUpdateTaskControl } from './update-tasks.ts'
 import { installDesktopQuitInspection } from './quit-inspection.ts'
 import { installPlatformSessionPublisher } from './platform-session.ts'
 import { installOperationDiagnostics } from './operation-diagnostics.ts'
+import { installCuaDriverResolution } from './cua-driver-resolution.ts'
 import { DesktopAuthenticationEnd, receiveDesktopSecret } from './authentication.ts'
 import * as DesktopAuthentication from '@deepseek-ai/dsh-host-authentication-desktop'
 
@@ -41,6 +42,7 @@ async function main(): Promise<void> {
     return
   }
   const runtimeDir = process.argv[2] as string
+  installCuaDriverResolution(runtimeDir)
   const projectDir = process.argv[3] as string
   const { values, positionals: [pnpm, nodeBin] } = parseArgs({
     args: process.argv.slice(5),
