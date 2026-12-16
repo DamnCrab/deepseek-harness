@@ -349,6 +349,11 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
     minWidth: 520,
     minHeight: 600,
     show,
+    // Linux panels derive the taskbar/dock icon from _NET_WM_ICON; without an explicit
+    // window icon a minimized window falls back to the desktop theme's generic gear.
+    ...(process.platform === 'linux' ? {
+      icon: app.isPackaged ? join(process.resourcesPath, 'icon.png') : join(app.getAppPath(), 'resources', 'icon.png'),
+    } : {}),
     ...((process.platform === 'win32' || process.platform === 'linux') && primary ? {
       backgroundColor: chromeFallbackFill(),
       titleBarStyle: 'hidden' as const,
@@ -1391,6 +1396,11 @@ async function main(): Promise<void> {
 
   const applicationIconPath = development ? join(app.getAppPath(), 'resources', 'icon-windows.png')
     : join(process.resourcesPath, 'icon.png')
+  if (process.platform === 'linux') {
+    // Cover the welcome and auxiliary windows too; the main window also gets the option
+    // directly in createWindow() so _NET_WM_ICON is set from its creation.
+    app.on('browser-window-created', (_event, window) => { window.setIcon(applicationIconPath) })
+  }
   app.setAboutPanelOptions({
     applicationName: 'DeepSeek Harness',
     applicationVersion: app.getVersion(),

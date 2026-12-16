@@ -271,6 +271,8 @@ export function createElectronBuilderConfig(
       executableArgs: [],
       icon: fileURLToPath(new URL('../resources/icon-windows.png', import.meta.url)),
       category: 'Development',
+      // Use the package.json desktopName as app_id / WM_CLASS and for the .desktop filename.
+      syncDesktopName: true,
       target: ['AppImage'],
     },
     nsis: {

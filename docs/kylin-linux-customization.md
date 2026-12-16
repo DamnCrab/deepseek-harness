@@ -35,3 +35,7 @@ artifact. Trigger it by pushing the `kylin-linux` branch or by manual
 `workflow_dispatch`.
 
 The native `@trycua/cua-driver` platform package is unpacked beside `app.asar`; `apps/desktop-host/src/cua-driver-resolution.ts` installs a Node resolution hook that redirects only that platform package to `app.asar.unpacked`. Without this hook `dlopen` fails with ENOTDIR on a path inside the archive.
+
+## Linux window icon and desktop identity
+
+`apps/desktop/package.json` sets `desktopName: "deepseek-harness.desktop"` and the electron-builder Linux config enables `syncDesktopName`. This makes the running window WM_CLASS and the AppImage `.desktop` file StartupWMClass both `deepseek-harness`. Linux `BrowserWindow`s also receive `icon: resources/icon.png` (main window option plus a `browser-window-created` fallback for welcome/auxiliary windows), so the dock/taskbar uses the DeepSeek Harness whale icon instead of the theme generic gear.
